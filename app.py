@@ -1,90 +1,115 @@
 import streamlit as st
 import numpy as np
-import matplotlib.pyplot as plt
+import plotly.graph_objects as go
 
-st.set_page_config(page_title="Arrhenius Honey Viscosity Simulation", layout="wide")
+st.set_page_config(page_title="3D Honey Viscosity Simulation", layout="wide")
 
-st.title("🍯 Simulation Case: Arrhenius Viscosity Model (Honey Thinning)")
+st.title("🍯 3D Interactive Simulation: Honey Viscosity & Pumping (Arrhenius Model)")
 st.markdown(
     "**Course:** Physical Modeling of Foods (BAVA) | "
-    "**Model:** $\\eta(T) = \\eta_0 \\cdot \\exp\\left(\\frac{E_a}{R \\cdot T}\\right)$"
+    "Drag the 3D plot with your mouse to rotate, scroll to zoom, and hover to inspect exact values."
 )
 
-# --- SIDEBAR SLIDERS FOR STUDENTS ---
-st.sidebar.header("1. Product & Process Controls")
-T_target = st.sidebar.slider("Operating Temperature, T [°C]", min_value=15, max_value=65, value=35, step=1)
-honey_type = st.sidebar.selectbox(
-    "Select Food Fluid",
-    [
-        "Dense Flower Honey (17% water, Ea = 85 kJ/mol)",
-        "High-Moisture Blossom Honey (20% water, Ea = 72 kJ/mol)",
-        "Extra Virgin Olive Oil (Ea = 28 kJ/mol)"
-    ]
-)
+# --- SIDEBAR CONTROLS ---
+st.sidebar.header("1. Operating Point (Red Marker)")
+T_sel = st.sidebar.slider("Temperature, T [°C]", min_value=15, max_value=65, value=35, step=1)
+W_sel = st.sidebar.slider("Honey Water Content [%]", min_value=15.0, max_value=22.0, value=18.0, step=0.5)
 
-st.sidebar.header("2. Pipe Pumping Parameters")
-pipe_diameter_cm = st.sidebar.slider("Pipe Diameter [cm]", min_value=2.0, max_value=10.0, value=5.0, step=0.5)
-flow_rate_Lh = st.sidebar.slider("Flow Rate [Liters/hour]", min_value=200, max_value=3000, value=1800, step=100)
+st.sidebar.header("2. Pipe Flow Setup")
+pipe_diam_cm = st.sidebar.slider("Pipe Inner Diameter [cm]", min_value=2.0, max_value=10.0, value=5.0, step=0.5)
+flow_Lh = st.sidebar.slider("Flow Rate [Liters/hour]", min_value=200, max_value=3000, value=1800, step=100)
 
-# --- FLUID PROPERTIES ---
-R = 8.314  # J/(mol*K)
+# --- COUPLED ARRHENIUS + MOISTURE MODEL ---
+# Both higher temperature AND higher water content reduce honey viscosity
+R = 8.314
 T_ref_K = 20.0 + 273.15
 
-if "Dense" in honey_type:
-    Ea = 85000.0
-    eta_20 = 12.0
-    color = "#d97706"
-elif "High-Moisture" in honey_type:
-    Ea = 72000.0
-    eta_20 = 4.5
-    color = "#0d9488"
-else:
-    Ea = 28000.0
-    eta_20 = 0.084
-    color = "#2563eb"
+def honey_viscosity(T_c, water_pct):
+    # Reference viscosity at 20 °C drops exponentially with water content (15% -> ~35 Pa.s, 21% -> ~2.5 Pa.s)
+    eta_20 = 35.0 * np.exp(-0.44 * (water_pct - 15.0))
+    # Activation energy Ea also decreases slightly as water dilutes the sugar network
+    Ea = (92.0 - 2.8 * (water_pct - 15.0)) * 1000.0
+    eta_0 = eta_20 * np.exp(-Ea / (R * T_ref_K))
+    return eta_0 * np.exp(Ea / (R * (T_c + 273.15)))
 
-eta_0 = eta_20 * np.exp(-Ea / (R * T_ref_K))
+# Current selected point
+eta_now = honey_viscosity(T_sel, W_sel)
+L_pipe = 10.0
+r_pipe = (pipe_diam_cm / 100.0) / 2.0
+Q_m3s = (flow_Lh / 1000.0) / 3600.0
+dP_now_bar = ((8.0 * eta_now * L_pipe * Q_m3s) / (np.pi * r_pipe**4)) / 1e5
 
-# Calculate values at user's chosen temperature
-T_target_K = T_target + 273.15
-eta_current = eta_0 * np.exp(Ea / (R * T_target_K))
-thinning_factor = eta_20 / eta_current
+# Top KPI Cards
+c1, c2, c3 = st.columns(3)
+c1.metric(f"Viscosity at {T_sel} °C & {W_sel}% Water", f"{eta_now:.2f} Pa·s")
+c2.metric("Pipe Pressure Drop (10 m)", f"{dP_now_bar:.2f} bar")
+c3.metric("Flow Regime", "Laminar (Creeping Flow)")
 
-# Pipe pressure drop (Hagen-Poiseuille)
-L_pipe = 10.0  # 10 meters
-r_pipe = (pipe_diameter_cm / 100.0) / 2.0
-Q_m3s = (flow_rate_Lh / 1000.0) / 3600.0
-dP_bar = ((8.0 * eta_current * L_pipe * Q_m3s) / (np.pi * r_pipe**4)) / 1e5
+# --- 3D MESHGRID ---
+T_grid = np.linspace(15, 65, 50)
+W_grid = np.linspace(15.0, 22.0, 50)
+TT, WW = np.meshgrid(T_grid, W_grid)
+ETA_3D = honey_viscosity(TT, WW)
+DP_3D = ((8.0 * ETA_3D * L_pipe * Q_m3s) / (np.pi * r_pipe**4)) / 1e5
 
-# --- TOP KPI METRICS ---
-col1, col2, col3 = st.columns(3)
-col1.metric(f"Viscosity at {T_target} °C", f"{eta_current:.3f} Pa·s", f"{thinning_factor:.1f}x thinner than at 20 °C")
-col2.metric("Reference Viscosity (20 °C)", f"{eta_20:.3f} Pa·s")
-col3.metric("Pumping Pressure Drop (10 m pipe)", f"{dP_bar:.2f} bar")
+col_left, col_right = st.columns(2)
 
-# --- PLOTS ---
-T_C = np.linspace(15, 65, 200)
-T_K = T_C + 273.15
-eta_curve = eta_0 * np.exp(Ea / (R * T_K))
-dP_curve = ((8.0 * eta_curve * L_pipe * Q_m3s) / (np.pi * r_pipe**4)) / 1e5
+# --- 3D PLOT 1: VISCOSITY SURFACE ---
+with col_left:
+    fig1 = go.Figure()
+    fig1.add_trace(go.Surface(
+        x=TT, y=WW, z=ETA_3D,
+        colorscale="YlOrBr",
+        colorbar=dict(title="η [Pa·s]", len=0.7),
+        opacity=0.92,
+        name="Viscosity Surface"
+    ))
+    fig1.add_trace(go.Scatter3d(
+        x=[T_sel], y=[W_sel], z=[eta_now],
+        mode="markers+text",
+        marker=dict(size=7, color="red"),
+        text=[f"  {eta_now:.2f} Pa·s"],
+        textposition="top center",
+        name="Selected Operating Point"
+    ))
+    fig1.update_layout(
+        title="3D Viscosity Surface: η(Temperature, Water %)",
+        scene=dict(
+            xaxis_title="Temperature [°C]",
+            yaxis_title="Water Content [%]",
+            zaxis_title="Viscosity η [Pa·s]"
+        ),
+        height=540,
+        margin=dict(l=0, r=0, b=0, t=40)
+    )
+    st.plotly_chart(fig1, use_container_width=True)
 
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
-
-ax1.plot(T_C, eta_curve, color=color, linewidth=2.5, label="Arrhenius Curve")
-ax1.scatter([T_target], [eta_current], color="red", s=90, zorder=5, label=f"Selected ({T_target} °C)")
-ax1.set_xlabel("Temperature [°C]")
-ax1.set_ylabel("Dynamic Viscosity, η [Pa·s]")
-ax1.set_title("Viscosity vs. Temperature")
-ax1.grid(True, alpha=0.3)
-ax1.legend()
-
-ax2.plot(T_C, dP_curve, color="#1e3a8a", linewidth=2.5, label="Pipe Pressure Drop")
-ax2.scatter([T_target], [dP_bar], color="red", s=90, zorder=5, label=f"Selected ({T_target} °C)")
-ax2.set_xlabel("Temperature [°C]")
-ax2.set_ylabel("Pressure Drop, ΔP [bar]")
-ax2.set_title("Industrial Pumping Pressure Required")
-ax2.grid(True, alpha=0.3)
-ax2.legend()
-
-plt.tight_layout()
-st.pyplot(fig)
+# --- 3D PLOT 2: PUMPING PRESSURE DROP SURFACE ---
+with col_right:
+    fig2 = go.Figure()
+    fig2.add_trace(go.Surface(
+        x=TT, y=WW, z=DP_3D,
+        colorscale="Viridis",
+        colorbar=dict(title="ΔP [bar]", len=0.7),
+        opacity=0.92,
+        name="Pressure Drop"
+    ))
+    fig2.add_trace(go.Scatter3d(
+        x=[T_sel], y=[W_sel], z=[dP_now_bar],
+        mode="markers+text",
+        marker=dict(size=7, color="red"),
+        text=[f"  {dP_now_bar:.2f} bar"],
+        textposition="top center",
+        name="Selected Operating Point"
+    ))
+    fig2.update_layout(
+        title="3D Pumping Pressure Drop: ΔP(Temperature, Water %)",
+        scene=dict(
+            xaxis_title="Temperature [°C]",
+            yaxis_title="Water Content [%]",
+            zaxis_title="Pressure Drop ΔP [bar]"
+        ),
+        height=540,
+        margin=dict(l=0, r=0, b=0, t=40)
+    )
+    st.plotly_chart(fig2, use_container_width=True)
